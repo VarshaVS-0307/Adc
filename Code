@@ -1,0 +1,141 @@
+#include <LPC17xx.h>
+
+#define VREF        3300
+#define FULLSCALE   4095
+#define SSEL        0x00010000
+#define ALLDISP     0x00180000
+#define DATAPORT    0x00000ff0
+#define DISP1       0x00080000
+#define DISP2       0x00100000
+
+unsigned int Disp[10] = {
+    0x000003f0,
+    0x00000060,
+    0x000005b0,
+    0x000004f0,
+    0x00000660,
+    0x000006d0,
+    0x000007d0,
+    0x00000070,
+    0x000007f0,
+    0x000006f0
+};
+
+unsigned char spi_flag = 0;
+unsigned char temp     = 0;
+unsigned int  up4bits, low8bits;
+float         analog_val, temp_valK, temp_valC;
+unsigned int  avg = 0;
+unsigned int  tempInt, tens, units;
+volatile unsigned long i = 0, j = 0;
+
+void SPI_IRQHandler(void)
+{
+    spi_flag       = 1;
+    temp           = LPC_SPI->SPSR;
+    temp           = LPC_SPI->SPDR;
+    LPC_SPI->SPINT = 0x01;
+}
+
+void SPI_Init(void)
+{
+    LPC_PINCON->PINSEL0 |= 0xC0000000;
+    LPC_PINCON->PINSEL1 |= 0x0000003C;
+    LPC_SPI->SPCCR      = 0x1E;
+    LPC_SPI->SPCR       = 0xA0;
+    LPC_SPI->SPINT      = 0x01;
+    NVIC_EnableIRQ(SPI_IRQn);
+}
+
+void DisplayDigit(unsigned int selectPin, unsigned int digit)
+{
+    unsigned int p, q;
+    LPC_GPIO0->FIOCLR = ALLDISP;
+    LPC_GPIO0->FIOSET = selectPin;
+    LPC_GPIO0->FIOCLR = DATAPORT;
+    LPC_GPIO0->FIOSET = Disp[digit];
+    for(p = 0; p < 2; p++)
+        for(q = 0; q < 3000; q++);
+}
+
+int main(void)
+{
+    LPC_PINCON->PINSEL0 &= ~0x3FFFFFFF;
+    LPC_PINCON->PINSEL1 &= ~0xFFFFFFC0;
+
+    LPC_GPIO0->FIODIR |= (SSEL | ALLDISP | DATAPORT);
+    LPC_GPIO0->FIOSET  = SSEL;
+
+    SPI_Init();
+    spi_flag = 0;
+
+    while(1)
+    {
+        avg = 0;
+
+        for(i = 0; i < 8; i++)
+        {
+            LPC_GPIO0->FIOCLR = SSEL;
+            for(j = 0; j < 1000; j++);
+
+            LPC_SPI->SPDR = 0x01;
+            while(spi_flag == 0);
+            spi_flag = 0;
+
+            LPC_SPI->SPDR = 0xC0;
+            while(spi_flag == 0);
+            spi_flag = 0;
+
+            up4bits  = temp;
+
+            LPC_SPI->SPDR = 0x00;
+            while(spi_flag == 0);
+            spi_flag = 0;
+
+            low8bits  = temp;
+
+            up4bits   = (up4bits & 0x0F) << 8;
+            low8bits |= up4bits;
+            avg      += low8bits;
+
+            LPC_GPIO0->FIOSET = SSEL;
+            for(j = 0; j < 1000; j++);
+        }
+
+        avg      >>= 3;
+
+        /*----------------------------------------------
+          CORRECTED FORMULA
+          LM335 output = 10mV per Kelvin
+          analog_val   = voltage in mV
+                       = (avg / 4095) x 3300mV
+          temp_valK    = analog_val / 10
+                       = temperature in Kelvin
+          temp_valC    = temp_valK - 273.15
+                       = temperature in Celsius
+
+          Example at room temp 27C:
+          Kelvin = 300.15K
+          Voltage = 300.15 x 10mV = 3001.5mV
+          ADC = (3001.5 / 3300) x 4095 = 3729
+        ----------------------------------------------*/
+        analog_val = ((float)avg / (float)FULLSCALE) * (float)VREF;
+        temp_valK  = analog_val / 10.0f;
+        temp_valC  = temp_valK - 273.15f;
+
+        if(temp_valC < 0)   temp_valC = 0;
+        if(temp_valC > 99)  temp_valC = 99;
+
+        tempInt = (unsigned int)temp_valC;
+        tens    = tempInt / 10;
+        units   = tempInt % 10;
+
+        avg = 0;
+
+        for(j = 0; j < 2000; j++)
+        {
+            DisplayDigit(DISP1, tens);
+            DisplayDigit(DISP2, units);
+        }
+    }
+}
